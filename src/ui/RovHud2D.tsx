@@ -92,7 +92,7 @@ export function RovHud2D() {
   const setSystemMenuOpen = useRovStore((s) => s.setSystemMenuOpen);
   const openWaypointModal = useRovStore((s) => s.openWaypointModal);
   const triggerReset = useRovStore((s) => s.triggerReset);
-  const launchDive = useRovStore((s) => s.launchDive);
+  const retryModelLoad = useRovStore((s) => s.retryModelLoad);
   const returnToMenu = useRovStore((s) => s.returnToMenu);
 
   const isInXrSession = useSyncExternalStore(
@@ -491,7 +491,7 @@ export function RovHud2D() {
                 className="hud-exit-btn"
                 onClick={() => {
                   if (activeDiveSlug) {
-                    launchDive(activeDiveSlug);
+                    retryModelLoad();
                   } else {
                     triggerReset();
                   }

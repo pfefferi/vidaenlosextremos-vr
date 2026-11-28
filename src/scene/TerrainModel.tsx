@@ -4,6 +4,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { getAssetEntry, resolveAssetUrl } from '../engine/assetUrl';
 import { BvhTerrainCollider } from '../engine/bvhCollider';
+import { modelLoadKey } from '../engine/modelLoadKey';
 import {
   applyMaterialPolicy,
   computeModelNormalization,
@@ -146,6 +147,8 @@ export function TerrainModel({ dive, onReady }: TerrainModelProps) {
   const loadedSceneRef = useRef<THREE.Object3D | null>(null);
   const materialOverrideRef = useRef<MaterialPolicy | 'wireframe' | null>(null);
   const generationRef = useRef(0);
+  const modelLoadNonce = useRovStore((s) => s.modelLoadNonce);
+  const loadKey = modelLoadKey(dive, modelLoadNonce);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -290,7 +293,7 @@ export function TerrainModel({ dive, onReady }: TerrainModelProps) {
     void loadModel();
 
     return cleanupResources;
-  }, [dive.slug, dive.modelKey, dive.materialPolicy]);
+  }, [loadKey]);
 
   return mountedGroup ? <primitive object={mountedGroup} /> : null;
 }

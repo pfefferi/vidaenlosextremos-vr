@@ -5,7 +5,13 @@ import * as THREE from 'three';
 import { BvhTerrainCollider } from '../engine/bvhCollider';
 import { GyroLookTracker } from '../engine/gyroOrientation';
 import { rovInputBus } from '../engine/inputBus';
+import {
+  applyXrStickDeadzone,
+  getFrameGamepads,
+  XR_STICK_DEADZONE,
+} from '../engine/xrInput';
 import { stepRovKinematics, type RovKinematicsState } from '../engine/rovPhysics';
+import { computeViewerPivotOriginPosition, type Vec3Like } from '../engine/xrTurn';
 import { useRovStore } from '../store/rovStore';
 import type { DiveSite } from '../types/domain';
 
@@ -22,18 +28,13 @@ interface QaCameraOverride {
   lookAt: [number, number, number];
 }
 
-const XR_DEADZONE = 0.15;
+const XR_DEADZONE = XR_STICK_DEADZONE;
 const XR_SNAP_ENGAGE = 0.65;
 const XR_SNAP_RELEASE = 0.35;
 const XR_SNAP_DEGREES = 30;
 const XR_SMOOTH_TURN_DEG_PER_SEC = 120;
 const ROV_COLLISION_RADIUS = 0.35;
 const TELEMETRY_INTERVAL_SEC = 0.1;
-
-function applyStickDeadzone(value: number, deadzone = XR_DEADZONE): number {
-  if (Math.abs(value) <= deadzone) return 0;
-  return (Math.sign(value) * (Math.abs(value) - deadzone)) / (1 - deadzone);
-}
 
 function createSpawnKinematics(dive: DiveSite): RovKinematicsState {
   return {
@@ -81,9 +82,12 @@ export function RovRig({
   const telemetryAccumRef = useRef(0);
   const snapTurnLockedRef = useRef(false);
   const xrPrevButtonsRef = useRef({ scan: false, menu: false });
+  const gamepadsDisabledRef = useRef(Boolean(xrSession));
+  const viewerLocalOffsetRef = useRef({ x: 0, y: 0, z: 0 });
 
   // Pre-allocated scratch math objects (zero allocations inside useFrame)
   const tmpPos = useMemo(() => new THREE.Vector3(), []);
+  const headWorld = useMemo(() => new THREE.Vector3(), []);
 
   // Keep PerspectiveCamera near/far/fov synchronized (outside XR)
   useEffect(() => {
@@ -343,9 +347,21 @@ export function RovRig({
     const dt = Math.min(Math.max(rawDt, 0), 0.05);
     const store = useRovStore.getState();
 
-    // Always sample & drain input bus each frame to prevent stale deltas
-    const gamepads =
-      typeof navigator !== 'undefined' ? navigator.getGamepads?.() : undefined;
+    // Always sample & drain the bus, but hide the navigator gamepads during XR:
+    // XR controllers are read once from the XR input sources below. Reset only
+    // the gamepad edge history on a sampling transition (never keys/UI state).
+    const xrActive = Boolean(xrSession);
+    if (xrActive !== gamepadsDisabledRef.current) {
+      gamepadsDisabledRef.current = xrActive;
+      rovInputBus.resetGamepadButtonHistory();
+    }
+
+    const gamepads = getFrameGamepads(
+      xrActive,
+      typeof navigator !== 'undefined' && typeof navigator.getGamepads === 'function'
+        ? () => navigator.getGamepads()
+        : undefined
+    );
     const busFrame = rovInputBus.sampleFrame(gamepads);
 
     // Sample XR controller inputs when in an active WebXR session
@@ -363,13 +379,13 @@ export function RovRig({
 
       const leftStick = leftPad?.['xr-standard-thumbstick'];
       if (leftStick) {
-        xrSway = applyStickDeadzone(leftStick.xAxis ?? 0);
-        xrSurge = -applyStickDeadzone(leftStick.yAxis ?? 0);
+        xrSway = applyXrStickDeadzone(leftStick.xAxis ?? 0, XR_DEADZONE);
+        xrSurge = -applyXrStickDeadzone(leftStick.yAxis ?? 0, XR_DEADZONE);
       }
 
       const rightStick = rightPad?.['xr-standard-thumbstick'];
       if (rightStick) {
-        xrHeave = -applyStickDeadzone(rightStick.yAxis ?? 0);
+        xrHeave = -applyXrStickDeadzone(rightStick.yAxis ?? 0, XR_DEADZONE);
         const rx = rightStick.xAxis ?? 0;
 
         if (store.comfortSnapTurn) {
@@ -382,7 +398,7 @@ export function RovRig({
             snapTurnLockedRef.current = true;
           }
         } else {
-          const dzRx = applyStickDeadzone(rx);
+          const dzRx = applyXrStickDeadzone(rx, XR_DEADZONE);
           xrYawDeltaDeg = -dzRx * XR_SMOOTH_TURN_DEG_PER_SEC * dt;
         }
       }
@@ -458,6 +474,31 @@ export function RovRig({
             turbo: busFrame.turbo || xrTurbo,
           };
 
+      const prevYawRad = kinematicsRef.current.yawRad;
+      let viewerLocalOffset: Vec3Like | null = null;
+      if (xrSession && xrOriginRef.current) {
+        const origin = xrOriginRef.current;
+        const xrCamera = gl.xr?.getCamera?.();
+        if (xrCamera) {
+          // The XR camera pose is relative to XROrigin; keep the room-scale
+          // offset so turns can pivot around the tracked viewer.
+          origin.updateMatrixWorld(true);
+          xrCamera.updateMatrixWorld(true);
+          headWorld.setFromMatrixPosition(xrCamera.matrixWorld);
+          if (
+            Number.isFinite(headWorld.x) &&
+            Number.isFinite(headWorld.y) &&
+            Number.isFinite(headWorld.z)
+          ) {
+            origin.worldToLocal(headWorld);
+            viewerLocalOffsetRef.current.x = headWorld.x;
+            viewerLocalOffsetRef.current.y = headWorld.y;
+            viewerLocalOffsetRef.current.z = headWorld.z;
+            viewerLocalOffset = viewerLocalOffsetRef.current;
+          }
+        }
+      }
+
       const nextState = stepRovKinematics(
         kinematicsRef.current,
         motionInput,
@@ -484,7 +525,17 @@ export function RovRig({
 
       if (xrSession) {
         if (xrOriginRef.current) {
-          xrOriginRef.current.position.set(tmpPos.x, tmpPos.y, tmpPos.z);
+          const pivotPosition = computeViewerPivotOriginPosition(
+            tmpPos,
+            prevYawRad,
+            nextState.yawRad,
+            viewerLocalOffset
+          );
+          xrOriginRef.current.position.set(
+            pivotPosition.x,
+            pivotPosition.y,
+            pivotPosition.z
+          );
           xrOriginRef.current.rotation.set(0, nextState.yawRad, 0);
         }
       } else {
