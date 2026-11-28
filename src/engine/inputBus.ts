@@ -160,6 +160,11 @@ export class RovInputBus {
     this.zoomDelta += delta;
   }
 
+  /** Drop gamepad rising-edge history only; keys/UI holds/pending deltas stay intact. */
+  resetGamepadButtonHistory(): void {
+    this.gamepadPrevButtons = [];
+  }
+
   clearAll(): void {
     this.keys.clear();
     this.uiHolds.clear();
