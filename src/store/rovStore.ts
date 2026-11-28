@@ -40,9 +40,11 @@ export interface RovState {
   sceneStats: ModelTransformSummary | null;
   telemetryLive: LiveTelemetry;
   resetTrigger: number;
+  modelLoadNonce: number;
   gyroEnabled: boolean;
 
   launchDive: (slug: string) => void;
+  retryModelLoad: () => void;
   returnToMenu: () => void;
   setLanguage: (lang: Language) => void;
   setHudMode: (mode: HudMode) => void;
@@ -107,6 +109,7 @@ export const useRovStore = create<RovState>((set, get) => ({
   sceneStats: null,
   telemetryLive: { headingDeg: 0, depthMeters: 0, x: 0, y: 0, z: 0 },
   resetTrigger: 0,
+  modelLoadNonce: 0,
   gyroEnabled: false,
 
   launchDive: (slug) => {
@@ -121,6 +124,7 @@ export const useRovStore = create<RovState>((set, get) => ({
       openModalWaypointId: null,
       loadingState: { phase: 'loading', progress: 0, error: null },
       sceneStats: null,
+      modelLoadNonce: 0,
       telemetryLive: {
         headingDeg: dive.spawn.rotationDeg.y,
         depthMeters: dive.telemetry.depth,
@@ -131,6 +135,15 @@ export const useRovStore = create<RovState>((set, get) => ({
     });
   },
 
+  retryModelLoad: () => {
+    const { view, activeDiveSlug } = get();
+    if (view !== 'dive' || !activeDiveSlug) return;
+    set((state) => ({
+      loadingState: { phase: 'loading', progress: 0, error: null },
+      modelLoadNonce: state.modelLoadNonce + 1,
+    }));
+  },
+
   returnToMenu: () =>
     set({
       view: 'menu',
@@ -139,6 +152,7 @@ export const useRovStore = create<RovState>((set, get) => ({
       activeWaypointId: null,
       openModalWaypointId: null,
       loadingState: { phase: 'idle', progress: 0, error: null },
+      modelLoadNonce: 0,
     }),
 
   setLanguage: (lang) => {
